@@ -109,6 +109,8 @@ interface IRegister
     public const USP_NAME = 'usp';
     public const SSP_NAME = 'ssp';
     public const VBR_NAME = 'vbr'; // 010+
+    public const CACR_NAME = 'cacr';
+    public const CAAR_NAME = 'caar';
 
     // Control registers (010+)
     public const CR_SFC = 0x000; // Source Function Code
@@ -121,5 +123,10 @@ interface IRegister
     public const CR_CAAR = 0x802; // Cache Address Register
     public const CR_MSP  = 0x803; // Master Stack Pointer
     public const CR_ISP  = 0x804; // Interrupt Stack Pointer
+
+    public const CACR_ENABLE      = 0x1;
+    public const CACR_FREEZE      = 0x2;
+    public const CACR_CLEAR_ENTRY = 0x4;
+    public const CACR_CLEAR_ALL   = 0x8;
 }
 

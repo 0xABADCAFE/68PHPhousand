@@ -44,13 +44,15 @@ trait TProcess
         );
     }
 
-    protected function processPrivilegeViolation()
+    /** Enter the exception handler and report that the opcode did not retire. */
+    protected function processPrivilegeViolation(): false
     {
         $this->syncSupervisorState();
         $this->beginStackFrame($this->iProgramCounter);
         $this->iProgramCounter = $this->oOutside->readLong(
             $this->iVectorBaseRegister + IVector::VOFS_PRIVILEGE_VIOLATION
         );
+        return false;
     }
 
     protected function processZeroDivideError()

@@ -23,7 +23,7 @@ use function str_repeat;
 /**
  * Raw Binary memory. Memory is implemented as a direct string
  */
-class BinaryRAM implements Device\IMemory
+class BinaryRAM implements Device\IMemory, IInstructionSource
 {
     use Device\TAddressMapped;
 
@@ -33,6 +33,10 @@ class BinaryRAM implements Device\IMemory
 
     private int    $iTopAddress  = 0;
     private string $sData        = '';
+    private int    $iInstructionVersion = 0;
+    private int    $iResetVersion = 0;
+    private array  $aInstructionVersions = [];
+    private bool   $bTrackInstructionWrites = false;
 
     public function __construct(int $iLength, int $iBaseAddress = 0)
     {
@@ -77,8 +81,37 @@ class BinaryRAM implements Device\IMemory
      */
     public function hardReset(): self
     {
+        $this->iResetVersion = ++$this->iInstructionVersion;
+        $this->aInstructionVersions = [];
         $this->sData = str_repeat("\0", $this->iLength);
         return $this;
+    }
+
+    public function peekInstructionWord(int $iAddress): ?int
+    {
+        $iOffset = $iAddress - $this->iBaseAddress;
+        if (static::class !== self::class || ($iAddress & 1) || $iOffset < 0 || $iOffset > $this->iLength - 2) {
+            return null;
+        }
+        return $this->readWord($iAddress);
+    }
+
+    public function getInstructionVersion(int $iAddress): int
+    {
+        $this->bTrackInstructionWrites = true;
+        return $this->aInstructionVersions[($iAddress >> self::PAGE_SHIFT) & self::PAGE_MASK] ?? $this->iResetVersion;
+    }
+
+    private function markInstructionWrite(int $iAddress, int $iLast): void
+    {
+        // A fixed number of buckets bounds the cost even for a large RAM device.
+        $iVersion = ++$this->iInstructionVersion;
+        $iFirstPage = $iAddress >> self::PAGE_SHIFT;
+        $iLastPage = $iLast >> self::PAGE_SHIFT;
+        $this->aInstructionVersions[$iFirstPage & self::PAGE_MASK] = $iVersion;
+        if ($iFirstPage !== $iLastPage) {
+            $this->aInstructionVersions[$iLastPage & self::PAGE_MASK] = $iVersion;
+        }
     }
 
     /**
@@ -142,6 +175,9 @@ class BinaryRAM implements Device\IMemory
             new DomainException('Write byte out of range')
         );
         assert(0 == ($iValue & ~0xFF), new ValueError('Illegal byte value'));
+        if ($this->bTrackInstructionWrites) {
+            $this->markInstructionWrite($iAddress, $iAddress);
+        }
         $this->sData[$iAddress - $this->iBaseAddress] = Device\IByteConv::ACHR[$iValue];
     }
 
@@ -157,6 +193,9 @@ class BinaryRAM implements Device\IMemory
             new DomainException('Write word out of range')
         );
         assert(0 == ($iValue & ~0xFFFF), new ValueError('Illegal word value'));
+        if ($this->bTrackInstructionWrites) {
+            $this->markInstructionWrite($iAddress, $iAddress + 1);
+        }
         $this->sData[$iOffset]     = Device\IByteConv::ACHR[($iValue >> 8) & 0xFF];
         $this->sData[$iOffset + 1] = Device\IByteConv::ACHR[$iValue        & 0xFF];
     }
@@ -173,6 +212,9 @@ class BinaryRAM implements Device\IMemory
             new DomainException('Write long out of range')
         );
         assert(0 == ($iValue & ~0xFFFFFFFF), new ValueError('Illegal long value'));
+        if ($this->bTrackInstructionWrites) {
+            $this->markInstructionWrite($iAddress, $iAddress + 3);
+        }
         $this->sData[$iOffset] = Device\IByteConv::ACHR[($iValue >> 24)     & 0xFF];
         $this->sData[$iOffset + 1] = Device\IByteConv::ACHR[($iValue >> 16) & 0xFF];
         $this->sData[$iOffset + 2] = Device\IByteConv::ACHR[($iValue >> 8)  & 0xFF];

@@ -16,8 +16,8 @@ namespace ABadCafe\G8PHPhousand;
 use \RuntimeException;
 use function \spl_autoload_register;
 
-if (PHP_VERSION_ID < 70400) {
-    throw new RuntimeException('Requires at least PHP 7.4');
+if (PHP_VERSION_ID < 80500) {
+    throw new RuntimeException('Requires at least PHP 8.5');
 }
 
 const CLASS_MAP = [
@@ -36,6 +36,7 @@ const CLASS_MAP = [
   'ABadCafe\\G8PHPhousand\\Device\\Adapter\\Address24Bit' => '/Device/Adapter/Address24Bit.php',
   'ABadCafe\\G8PHPhousand\\Device\\Adapter\\WordAligned' => '/Device/Adapter/WordAligned.php',
   'ABadCafe\\G8PHPhousand\\Device\\Memory\\BinaryRAM' => '/Device/Memory/BinaryRAM.php',
+  'ABadCafe\\G8PHPhousand\\Device\\Memory\\IInstructionSource' => '/Device/Memory/IInstructionSource.php',
   'ABadCafe\\G8PHPhousand\\Device\\Memory\\SparseWordRAM' => '/Device/Memory/SparseWordRAM.php',
   'ABadCafe\\G8PHPhousand\\Device\\Memory\\SparseRAM' => '/Device/Memory/SparseRAM.php',
   'ABadCafe\\G8PHPhousand\\Device\\Memory\\IDiagnostic' => '/Device/Memory/IDiagnostic.php',
@@ -50,6 +51,7 @@ const CLASS_MAP = [
   'ABadCafe\\G8PHPhousand\\TestHarness\\Assembler\\Vasmm68k' => '/TestHarness/Assembler/Vasmm68k.php',
   'ABadCafe\\G8PHPhousand\\Processor\\IOpcode' => '/Processor/IOpcode.php',
   'ABadCafe\\G8PHPhousand\\Processor\\TCache' => '/Processor/TCache.php',
+  'ABadCafe\\G8PHPhousand\\Processor\\TTranslation' => '/Processor/TTranslation.php',
   'ABadCafe\\G8PHPhousand\\Processor\\IVector' => '/Processor/IVector.php',
   'ABadCafe\\G8PHPhousand\\Processor\\IOpcodeMSB' => '/Processor/IOpcodeMSB.php',
   'ABadCafe\\G8PHPhousand\\Processor\\IRegister' => '/Processor/IRegister.php',

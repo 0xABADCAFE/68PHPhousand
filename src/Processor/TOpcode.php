@@ -28,7 +28,7 @@ trait TOpcode
     use TRegisterUnit;
     use TArithmeticLogicUnit;
 
-    /** @var array<int, callable> */
+    /** @var array<int, callable> A false return reports a handled fault. */
     protected array $aExactHandler = [];
 
     /** @var array<int, callable> */

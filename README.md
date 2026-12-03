@@ -135,6 +135,49 @@ Follows a similar design principle to [SixPHPhive02](https://github.com/0xABADCA
 
 The implementation makes heavy use of `assert()` which is required for the basic tests to function. Assertions should be disabled for performance when running code normally.
 
+## 68k-to-PHP JIT
+
+The emulator requires PHP 8.5 or newer. `PH680P0` enables translation on construction and after a CPU reset. A supervisor program can change CACR with `MOVEC`. From PHP, call `$oCPU->setRegister('cacr', 0)` to select interpreter mode.
+
+`executeFor($iBudget)` attempts up to that many guest instructions and returns the number retired. A fault uses one attempt and installs the exception handler PC. A completed `STOP` counts as retired. `execute()` uses the same dispatcher until the guest stops.
+
+| CACR bit | Effect |
+| --- | --- |
+| 0, enable | Use translations. Clearing the bit keeps valid entries for later use. |
+| 1, freeze | Use existing valid entries and handle misses in the interpreter. |
+| 2, clear entry | Discard spans that cover the four-byte index selected by CAAR bits 7 to 2, including spans that start before that index. |
+| 3, clear all | Discard all spans. |
+
+Clear commands read back as zero. A `PH680P0` reset restores CACR to enable only, clears CAAR and invalidates the translation cache. The control bits follow the [M68020 user manual, §4.3](https://www.nxp.com/docs/en/reference-manual/M68020UM.pdf#page=51).
+
+The compiler emits `NOP`, `MOVEQ`, short `BRA` and conditional branches, and `DBF`. It also emits `ADDQ` and `SUBQ` to `Dn`, `An` or `(An)`. Quick arithmetic on `An` supports word and long sizes. Branches to an instruction in the span stay in the same PHP closure, including backward branches that form a loop. Branches leaving the span, unsupported opcodes, and instruction budgets return to the dispatcher at the next guest PC. With the trace bit set or the older experimental jump and immediate caches enabled, `PH680P0` uses the interpreter.
+
+Translation starts on the second visit to an eligible entry PC with the same code version. Each of the 256 cache slots holds at most one span, and each span covers up to 24 instructions within a single 256-byte guest page. A closure returns to the dispatcher after at most 256 retired instructions. The compiler reads code from `BinaryRAM` or `CodeROM`, either directly or through `PagedMap`. Other code devices and bus adapters use interpreter fetches unless the device supplies the side-effect-free instruction source interface.
+
+RAM writes invalidate the version for every touched code page, including later instructions and extension words in overlapping spans. The RAM version table has 256 buckets, so pages with colliding indices invalidate conservatively. Bus instructions use the normal data bus and make current registers and PC visible to the device. They check for invalidation before continuing. Replacing the bus flushes translations and rebinds effective addressing modes. Adding a mapping to `PagedMap` leaves existing pages attached and makes the new page available on the next dispatch.
+
+### Benchmarks
+
+Run these commands from the repository root.
+
+```sh
+php -dzend.assertions=-1 -dopcache.enable_cli=0 test/bench_translation.php
+php -dzend.assertions=-1 -dopcache.enable_cli=1 -dopcache.jit_buffer_size=32M -dopcache.jit=tracing test/bench_translation.php
+```
+
+Each workload executes 262,144 instructions. The register workload performs three quick arithmetic operations per `DBF` iteration. The bus workload performs three read-modify-write operations per iteration on RAM mapped separately from the ROM holding the loop. Each row gives the median of nine timed runs after four warm-up runs. Compile times measure template rendering and closure creation over 11 cold compilations. The interpreter loop and instruction-word cache use the jump and immediate cache settings from `test/bench_rom.php`.
+
+Measured on PHP 8.5.13, pinned to one logical CPU of a shared Intel Xeon W-11955M host. Throughput is in millions of guest instructions per second.
+
+| Workload | OPcache JIT | Interpreter loop | Word cache | `PH680P0` interpreter | 68k-to-PHP JIT | Compile (µs) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Registers | Off | 1.77 | 2.19 | 1.48 | 3.80 | 242.2 |
+| Registers | Tracing | 2.51 | 2.81 | 2.35 | 5.91 | 102.7 |
+| Bus | Off | 1.22 | 1.34 | 1.08 | 1.45 | 287.3 |
+| Bus | Tracing | 2.04 | 2.20 | 1.87 | 2.07 | 1277.2 |
+
+The guest JIT was 1.73 to 2.11 times as fast as the word cache on the register loop. On the bus loop it was about 9% faster with OPcache JIT off and 6% slower with OPcache tracing enabled. The data bus and its state checks remain on the execution path for each memory instruction. Absolute throughput varied across runs on the shared host.
+
 
 # Interfaces
 
