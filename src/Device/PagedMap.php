@@ -98,11 +98,6 @@ final class PagedMap implements IBusAccessible
         return self::class;
     }
 
-    public function getMappedDevice(int $iAddress): ?IBusAccessible
-    {
-        return $this->aDeviceMap[$iAddress & $this->iPageMask] ?? null;
-    }
-
     public function softReset(): self
     {
         foreach ($this->aDevices as $oDevice) {

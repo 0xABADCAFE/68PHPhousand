@@ -11,6 +11,10 @@ _/    _/ _/    _/  _/       _/    _/  _/       _/    _/ _/    _/ _/    _/     _/
 
 The world's least sensible 68000 emulator, spiritual successor to [SixPHPhive02](https://github.com/0xABADCAFE/sixphphive02).
 
+## Requirements
+
+Use 64-bit PHP 8.5 or later and load [`src/bootstrap.php`](src/bootstrap.php). Run [`./run_tests.sh`](test/run_tests.sh) from `test/`. The script enables PHP assertions for the test suite.
+
 ## Architecture
 
 The design separates the CPU from the outside world and uses dependency injection to attach external devices to the CPU. Inside the CPU, abstractions are minimal and functional e.g.
@@ -60,42 +64,7 @@ To solve this issue, while allowing for each function to be tailored to the spec
 
 ### Error Handling
 
-Lots of things can theoretically go wrong during the execution of an instruction. For example, a read from or write to some location could fail because nothing is configured to exist there.
-
-One approach would be to make read operations have nullable returns to indicate a problem like this and similarly a write operation could return a boolean. Aside from the asymmetry of this, it means that every access has to be specifically checked and in any well-behaved code that's a penalty. A tight interpreter loop benefits from not having to continuously check for errors.
-
-An obvious solition is to use Exceptions. However, exception construction is pretty expensive and we aren't really interested in the stack trace because we aren't actually dealing with a software exception in the traditional sense, we are looking for an alternative return path. To achieve this, the implementation actually instantiates a number of member exception instances that constructed at startup are thrown to initiate 68000 exception processing:
-
-```php
-        // Halting or actual interpreter errors
-        try {
-            while (true) {
-                // Interpreted 68000 errors
-                try {
-                    while(true) {
-                        $iOpcode = $this->oOutside->readWord($this->iProgramCounter);
-                        $this->iProgramCounter += ISize::WORD;
-                        $this->aHandler[$iOpcode]($iOpcode);
-                    };
-                }
-                catch (Fault\Access $oFault) {
-                    $this->processAccessError();
-                }
-                catch (Fault\Address $oFault) {
-                    $this->processAddressError();
-                }
-                catch (\DivisionByZeroError $oFault) {
-                    $this->processZeroDivideError();
-                }
-                // Other exception vector types
-            }
-        }
-        catch (Halted $oHalt) {
-           // bail
-        }
-
-```
-
+The bus can throw a reusable PHP exception for an access or address fault. `PH680P0` catches it, builds the guest exception frame and loads the PC from the vector. This keeps fault checks out of the opcode handlers' normal bus accesses. See [`executeFor()`](#68k-to-php-jit) for how handled faults affect the instruction budget.
 
 ### Intentional User Mode Differences from 68000
 
@@ -110,36 +79,42 @@ By design, there are some differences to the 68000 the emulation core does not s
     - _IBusAccessible_ accesses will always transfer a full byte, word or long and any registers affected by predecrement/postincrement updated accordingly.
 
 - Misaligned accesses:
-    - The original 68000 is incapable of accessing a word or long on an odd address boundary, triggering an access fault.
-    - This will not happen by default. An _IBusAccessible_ WordAligned adapter is provided that will trigger an access fault for misalgned word/long accesses.
+    - The original 68000 raises an address error on a word or long access at an odd address.
+    - Use the `WordAligned` adapter to enforce this behaviour.
 
 - Branch displacements:
     - Branch displacements recognise 0xFF in the short displacement field as indicating that a 32-bit long branch displacement follows, as per the 68020+
 
-Using the WordAligned and Address24Bit adapters together more faithfully recreate the access fault behaviour of the original 68000 at the cost of making memory accesses slower.
+Use `WordAligned` and `Address24Bit` together for 68000 alignment and 24-bit addressing.
 
 Without these adapters, the normal user mode operation is more akin to a 68020 running 68000 object code.
 
-### Intentional Supervisor Mode differences from the 68000
+### Intentional Supervisor Mode Differences from the 68000
 
-The following supervisor mode differces are intentional:
-
-- Vector Base Register:
-    - Initially set to 0, this allows the relocation of the vector base for exception handling.
-    - The MOVEC instruction is implemented to facilitate management of the VBR. Also supports the USP.
-
-
-# Work In Progress
-
-Follows a similar design principle to [SixPHPhive02](https://github.com/0xABADCAFE/sixphphive02/tree/main) with a decoupled memory / CPU model.
-
-The implementation makes heavy use of `assert()` which is required for the basic tests to function. Assertions should be disabled for performance when running code normally.
+The vector base register starts at zero and lets supervisor code relocate the exception vectors. Supervisor `MOVEC` can access the VBR and USP, as well as the cache registers below.
 
 ## 68k-to-PHP JIT
 
-The emulator requires PHP 8.5 or newer. `PH680P0` enables translation on construction and after a CPU reset. A supervisor program can change CACR with `MOVEC`. From PHP, call `$oCPU->setRegister('cacr', 0)` to select interpreter mode.
+`PH680P0` sets the CACR enable bit on construction and reset. To translate code, attach an [`InstructionCache`](src/Processor/InstructionCache.php) configured for the current bus. The interpreter fetches instructions through the bus when no cache is attached or an address is outside the configured ranges. Guest translation works with PHP's OPcache JIT disabled.
 
-`executeFor($iBudget)` attempts up to that many guest instructions and returns the number retired. A fault uses one attempt and installs the exception handler PC. A completed `STOP` counts as retired. `execute()` uses the same dispatcher until the guest stops.
+```php
+use ABadCafe\G8PHPhousand\Device\Memory\CodeROM;
+use ABadCafe\G8PHPhousand\Processor\InstructionCache;
+use ABadCafe\G8PHPhousand\Processor\PH680P0;
+
+require 'src/bootstrap.php';
+
+$oROM = new CodeROM(pack('n', 0x60FE)); // A short branch back to itself.
+$oCPU = new PH680P0($oROM);
+$oCPU->setInstructionCache(new InstructionCache([[0, $oROM->getLength(), true]]));
+$oCPU->executeFor(1000);
+```
+
+Each range specifies a start address, a byte length and an optional immutability flag. Use addresses as seen by the CPU, including when the bus uses an adapter. Ranges must be disjoint, with even starts and lengths. Add only ranges where instruction reads are repeatable and have no side effects. Leave the flag out for writable code. Set it to `true` only when the code and its mapping stay fixed until the cache is cleared.
+
+Supervisor `MOVEC` can access CACR and CAAR. From PHP, call `$oCPU->setRegister('cacr', 0)` to select the interpreter.
+
+`executeFor($iBudget)` attempts up to that many guest instructions and returns the number retired. A handled guest fault spends one attempt and loads the handler address from its vector. A completed `STOP` retires and ends the call. `execute()` calls `executeFor(PHP_INT_MAX)`.
 
 | CACR bit | Effect |
 | --- | --- |
@@ -148,13 +123,19 @@ The emulator requires PHP 8.5 or newer. `PH680P0` enables translation on constru
 | 2, clear entry | Discard spans that cover the four-byte index selected by CAAR bits 7 to 2, including spans that start before that index. |
 | 3, clear all | Discard all spans. |
 
-Clear commands read back as zero. A `PH680P0` reset restores CACR to enable only, clears CAAR and invalidates the translation cache. The control bits follow the [M68020 user manual, §4.3](https://www.nxp.com/docs/en/reference-manual/M68020UM.pdf#page=51).
+Clear commands read back as zero. Every CACR write sets enable and freeze from the value written, including a write that clears entries. A CPU reset clears CAAR and discards all translations. The bit assignments come from the [M68020 user manual, §4.3](https://www.nxp.com/docs/en/reference-manual/M68020UM.pdf#page=51). On a physical 68020, reset clears the enable bit.
 
-The compiler emits `NOP`, `MOVEQ`, short `BRA` and conditional branches, and `DBF`. It also emits `ADDQ` and `SUBQ` to `Dn`, `An` or `(An)`. Quick arithmetic on `An` supports word and long sizes. Branches to an instruction in the span stay in the same PHP closure, including backward branches that form a loop. Branches leaving the span, unsupported opcodes, and instruction budgets return to the dispatcher at the next guest PC. With the trace bit set or the older experimental jump and immediate caches enabled, `PH680P0` uses the interpreter.
+The compiler emits `NOP`, `MOVEQ`, `DBF` and short `BRA` and `Bcc` branches. It also emits `ADDQ` and `SUBQ` to `Dn`, `An` or `(An)`. Quick arithmetic on `An` supports word and long sizes. A branch within the span stays in the closure. A branch out of the span returns to the dispatcher at its target. The interpreter handles unsupported instructions at their original PC. With the trace bit set or the experimental jump or immediate cache enabled, `PH680P0` uses the interpreter.
 
-Translation starts on the second visit to an eligible entry PC with the same code version. Each of the 256 cache slots holds at most one span, and each span covers up to 24 instructions within a single 256-byte guest page. A closure returns to the dispatcher after at most 256 retired instructions. The compiler reads code from `BinaryRAM` or `CodeROM`, either directly or through `PagedMap`. Other code devices and bus adapters use interpreter fetches unless the device supplies the side-effect-free instruction source interface.
+The first eligible visit records the entry PC. The next visit can compile it if the record is still cached and the cache is unfrozen. Each of the 256 slots holds at most one span of up to 24 instructions. A span stays within one configured range and one 256-byte code page. A closure returns after at most 256 retired instructions.
 
-RAM writes invalidate the version for every touched code page, including later instructions and extension words in overlapping spans. The RAM version table has 256 buckets, so pages with colliding indices invalidate conservatively. Bus instructions use the normal data bus and make current registers and PC visible to the device. They check for invalidation before continuing. Replacing the bus flushes translations and rebinds effective addressing modes. Adding a mapping to `PagedMap` leaves existing pages attached and makes the new page available on the next dispatch.
+A loop of `ADDQ` and `SUBQ` on data registers followed by `DBF` back to the entry can run in batches if the arithmetic leaves the counter register alone. The closure runs as many whole iterations as the counter and budget allow, then publishes the final condition codes. With one arithmetic instruction per register, it combines the repeated updates at the original operand size. If the loop finishes with budget left, execution continues at the next compiled instruction in the span. When the budget is too small for one iteration, the closure executes instructions individually.
+
+The cache delegate compares the saved words of a writable span through the bus on entry. After a translated data access, it checks each subsequent opcode and extension just before executing that instruction. These checks catch changes through aliases and changes to the mapping. Immutable spans skip the comparisons. Generated data accesses use the ordinary bus, with the current registers and PC visible to the device.
+
+A failed speculative read limits what the cache can validate or compile. The interpreter handles the failure if guest execution reaches that address. When the cache has already read the opcode at the current PC and falls back, the interpreter can use that word directly.
+
+Replacing the bus detaches the cache and rebinds effective addressing modes. Attach a cache configured for the replacement bus before translating again.
 
 ### Benchmarks
 
@@ -165,18 +146,24 @@ php -dzend.assertions=-1 -dopcache.enable_cli=0 test/bench_translation.php
 php -dzend.assertions=-1 -dopcache.enable_cli=1 -dopcache.jit_buffer_size=32M -dopcache.jit=tracing test/bench_translation.php
 ```
 
-Each workload executes 262,144 instructions. The register workload performs three quick arithmetic operations per `DBF` iteration. The bus workload performs three read-modify-write operations per iteration on RAM mapped separately from the ROM holding the loop. Each row gives the median of nine timed runs after four warm-up runs. Compile times measure template rendering and closure creation over 11 cold compilations. The interpreter loop and instruction-word cache use the jump and immediate cache settings from `test/bench_rom.php`.
+For the baseline, copy the current `test/bench_translation.php` into the `test/` directory of a separate checkout of `124ef5a`. Run the same commands there. Use the same logical CPU for both versions.
 
-Measured on PHP 8.5.13, pinned to one logical CPU of a shared Intel Xeon W-11955M host. Throughput is in millions of guest instructions per second.
+Each workload executes 262,144 guest instructions. Per `DBF` iteration, the independent register loop performs three quick arithmetic operations on different registers. The dependent loop applies three operand sizes to the same register. The bus loop performs three read-modify-write operations on RAM through `PagedMap`. The first three workloads run from immutable ROM. The fourth repeats the bus loop with code in writable `BinaryRAM` and data on a separate page. The interpreter loop and word cache use the jump and immediate cache settings from `test/bench_rom.php`.
 
-| Workload | OPcache JIT | Interpreter loop | Word cache | `PH680P0` interpreter | 68k-to-PHP JIT | Compile (µs) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Registers | Off | 1.77 | 2.19 | 1.48 | 3.80 | 242.2 |
-| Registers | Tracing | 2.51 | 2.81 | 2.35 | 5.91 | 102.7 |
-| Bus | Off | 1.22 | 1.34 | 1.08 | 1.45 | 287.3 |
-| Bus | Tracing | 2.04 | 2.20 | 1.87 | 2.07 | 1277.2 |
+Both versions ran on PHP 8.5.13 on one logical CPU of a shared Intel Xeon W-11955M host. There were two pairs of fresh processes per OPcache setting, with the version order reversed in the second pair. Each process reported the median of nine timed runs after four warm-up runs. Compile times measure decoding and closure generation over 11 fresh translations per process. The table shows the midpoint of the two process medians. Interpreter and word-cache figures come from the current revision. Throughput is in millions of guest instructions per second.
 
-The guest JIT was 1.73 to 2.11 times as fast as the word cache on the register loop. On the bus loop it was about 9% faster with OPcache JIT off and 6% slower with OPcache tracing enabled. The data bus and its state checks remain on the execution path for each memory instruction. Absolute throughput varied across runs on the shared host.
+| Workload | OPcache JIT | Interpreter loop | Word cache | `PH680P0` interpreter | Baseline guest JIT | Current guest JIT | Compile, baseline / current (µs) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Independent registers | Off | 2.05 | 2.51 | 1.71 | 4.55 | 192.84 | 211.4 / 275.3 |
+| Independent registers | Tracing | 3.04 | 3.39 | 2.64 | 6.91 | 343.60 | 312.3 / 305.5 |
+| Dependent register | Off | 2.06 | 2.47 | 1.72 | 4.60 | 65.88 | 163.2 / 403.0 |
+| Dependent register | Tracing | 3.00 | 3.35 | 2.67 | 7.12 | 75.56 | 284.1 / 728.1 |
+| Bus | Off | 1.38 | 1.58 | 1.25 | 1.70 | 1.67 | 223.3 / 207.9 |
+| Bus | Tracing | 2.45 | 2.65 | 2.18 | 2.40 | 2.39 | 276.3 / 134.2 |
+| Bus with writable code | Off | 1.28 | 1.59 | 1.12 | 1.53 | 1.11 | 151.6 / 237.0 |
+| Bus with writable code | Tracing | 2.32 | 2.65 | 2.06 | 2.11 | 1.75 | 122.1 / 128.9 |
+
+Batching gives the register loops the largest gains. The ROM bus loop runs at about the same speed as the baseline guest JIT. With writable code, the validation reads bring throughput close to the interpreter with OPcache off and below it with tracing enabled.
 
 
 # Interfaces
@@ -233,11 +220,11 @@ Writeable extension of _Processor\EATarget\IReadOnly_.
 
 # Classes/Traits
 
-## Device\PageMapped
+## Device\PagedMap
 
 _IBusAccessible_ implementation that manages a set of other _IBusAccessible_ instances that are placed at specific locations within a paged view of the address space to facilitate the wiring of virtual hardware.
 
-- The size of the pages are a power of 2, from 256 to 65536.
+- Page sizes are powers of two from 256 bytes to 1 MiB.
 - _IBusAccessible_ instances are expected to occupy a contiguous span of pages. However it is possible to add the same instance to different parts of the memory map for mirroring or other use cases.
 - No two _IBusAccessible_ instances may occupy the same page.
 - The upper bits of an address are used to identify the page and therefore the _IBusAccessible_ instance to route an IO request to.

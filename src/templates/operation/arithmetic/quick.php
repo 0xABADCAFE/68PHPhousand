@@ -25,9 +25,12 @@ return function(int $iOpcode): void {
     $iDst = $oEAMode->read<?= $sSize ?>();
 <?php } else { ?>
     $iDst = <?= $sRegister ?> & <?= $sMask ?>;
+<?php if ($oParams->oAdditional->bRepeatArithmetic ?? false) { ?>
+    $iDst = ($iDst <?= $sOperator ?> <?= $iImmediate ?> * ($iIterations - 1)) & <?= $sMask ?>;
+<?php } ?>
 <?php } ?>
     $iRes = $iDst <?= $sOperator ?> <?= $iImmediate ?>;
-<?php if (!$bAddressTarget) { ?>
+<?php if (!$bAddressTarget && ($oParams->oAdditional->bUpdateCCR ?? true)) { ?>
     $this->updateCCRMath<?= $sSize ?>(<?= $iImmediate ?>, $iDst, $iRes, <?= '+' === $sOperator ? 'true' : 'false' ?>);
 <?php } ?>
 <?php if (null !== $sAddress) { ?>

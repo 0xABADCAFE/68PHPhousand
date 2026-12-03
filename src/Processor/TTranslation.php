@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 namespace ABadCafe\G8PHPhousand\Processor;
 
-use ABadCafe\G8PHPhousand\Device\Memory\CodeROM;
-use ABadCafe\G8PHPhousand\Device\Memory\IInstructionSource;
-use ABadCafe\G8PHPhousand\Device\PagedMap;
 use ABadCafe\G8PHPhousand\Processor\Opcode\IFlow;
 use ABadCafe\G8PHPhousand\Processor\Opcode\Template\Params;
 use Closure;
@@ -14,90 +11,51 @@ use UnexpectedValueException;
 
 trait TTranslation
 {
-    private const TRANSLATION_SLOTS = 256;
     private const TRANSLATION_LENGTH = 24;
     private const TRANSLATION_QUANTUM = 256;
 
-    /** @var array<int, array{pc:int,last:int,source:IInstructionSource,version:int,code:Closure|false|null}> */
-    protected array $aTranslations = [];
-    protected int $iTranslationEpoch = 0;
+    protected ?InstructionCache $oInstructionCache = null;
+    private ?Closure $cCompileTranslation = null;
+
+    /** Attach a cache configured for the current outside bus. */
+    public function setInstructionCache(?InstructionCache $oCache): self
+    {
+        $this->oInstructionCache = null === $oCache ? null : clone $oCache;
+        return $this;
+    }
 
     protected function invalidateTranslations(?int $iLine): void
     {
-        ++$this->iTranslationEpoch;
-        if (null === $iLine) {
-            $this->aTranslations = [];
-            return;
-        }
-        foreach ($this->aTranslations as $iSlot => $aEntry) {
-            if (($aEntry['pc'] & IInstructionSource::PAGE_MASK) <= $iLine + 3 &&
-                ($aEntry['last'] & IInstructionSource::PAGE_MASK) >= $iLine
-            ) {
-                unset($this->aTranslations[$iSlot]);
-            }
-        }
+        $this->oInstructionCache?->clear($iLine);
     }
 
     private function executeTranslation(int &$iRetired, int $iBudget, int &$iOpcode): bool
     {
-        $iPC = $this->iProgramCounter;
-        if (($iPC & 1) || $iPC < 0 || $iPC > ISize::MASK_LONG) {
-            return false;
-        }
-        $iSlot = ($iPC >> 1) & (self::TRANSLATION_SLOTS - 1);
-        $aEntry = $this->aTranslations[$iSlot] ?? null;
-        $bFrozen = (bool)($this->iCacheControlRegister & IRegister::CACR_FREEZE);
-        if (null === $aEntry || $aEntry['pc'] !== $iPC) {
-            if (!$bFrozen) {
-                $oSource = $this->oOutside instanceof PagedMap ?
-                    $this->oOutside->getMappedDevice($iPC) : $this->oOutside;
-                if ($oSource instanceof IInstructionSource) {
-                    $this->aTranslations[$iSlot] = [
-                        'pc' => $iPC,
-                        'last' => $iPC + 1,
-                        'source' => $oSource,
-                        'version' => $oSource->getInstructionVersion($iPC),
-                        'code' => false,
-                    ];
-                }
-            }
-            return false;
-        }
-
-        $oSource = $aEntry['source'];
-        $iVersion = $oSource->getInstructionVersion($iPC);
-        if ($aEntry['version'] !== $iVersion) {
-            $this->aTranslations[$iSlot]['version'] = $iVersion;
-            $this->aTranslations[$iSlot]['last'] = $iPC + 1;
-            $this->aTranslations[$iSlot]['code'] = false;
-            return false;
-        }
-        $cCode = $aEntry['code'];
-        if (false === $cCode && !$bFrozen) {
-            $aSpan = $this->compileTranslation($oSource, $iPC);
-            $cCode = $aSpan[0] ?? null;
-            $this->aTranslations[$iSlot]['code'] = $cCode;
-            $this->aTranslations[$iSlot]['last'] = $aSpan[1] ?? $iPC + 1;
-        }
-        if (!$cCode instanceof Closure) {
+        $oCache = $this->oInstructionCache;
+        $mCode = $oCache->getTranslation(
+            $this->oOutside,
+            $this->iProgramCounter,
+            (bool)($this->iCacheControlRegister & IRegister::CACR_FREEZE),
+            $this->cCompileTranslation ??= $this->compileTranslation(...)
+        );
+        if (!$mCode instanceof Closure) {
+            $iOpcode = $mCode ?? -1;
             return false;
         }
 
         $iLimit = $iRetired + min(self::TRANSLATION_QUANTUM, $iBudget - $iRetired);
-        $cCode($iRetired, $iLimit, $iOpcode, $oSource, $iVersion, $this->iTranslationEpoch);
+        $mCode($iRetired, $iLimit, $iOpcode, $oCache, $oCache->iEpoch);
         return true;
     }
 
     /** @return ?array{Closure,int} Closure and last byte covered by the span. */
-    protected function compileTranslation(IInstructionSource $oSource, int $iEntry): ?array
+    protected function compileTranslation(Closure $cReadWord, int $iEntry, int $iEnd, bool $bImmutable): ?array
     {
         $aInstructions = [];
         $aRegisters = [];
-        // The smallest PagedMap page is 256 bytes. Do not fetch through the next mapping.
-        $iPageEnd = ($iEntry | IInstructionSource::PAGE_MASK) + 1;
         $iPC = $iEntry;
-        while ($iPC < $iPageEnd && count($aInstructions) < self::TRANSLATION_LENGTH) {
-            $aOp = $this->decodeTranslationInstruction($oSource, $iPC, $iPageEnd);
+        while ($iPC < $iEnd && count($aInstructions) < self::TRANSLATION_LENGTH) {
+            $aOp = $this->decodeTranslationInstruction($cReadWord, $iPC, $iEnd);
             if (null === $aOp) {
                 break;
             }
@@ -132,15 +90,19 @@ trait TTranslation
             }
         }
 
-        $sBusExit = ' || $this->iTranslationEpoch !== $iEpoch' .
+        $sBusExit = ' || $this->oInstructionCache !== $oCache' .
+            ' || $oCache->iEpoch !== $iEpoch' .
             ' || !($this->iCacheControlRegister & IRegister::CACR_ENABLE)' .
             ' || ($this->iStatusRegister & IRegister::SR_MASK_TRACE)';
-        if (get_class($oSource) !== CodeROM::class) {
-            $sBusExit .= ' || $oSource->getInstructionVersion(' . $iEntry . ') !== $iVersion';
-        }
+        $bValidateAfterBus = $bUsesBus && !$bImmutable;
 
         $bLocalsInCPU = false;
         $sCode = ($bUsesBus ? '$oBus = $this->oOutside;' . "\n" : '') . $sLoad;
+        if ($bValidateAfterBus) {
+            // The entry snapshot is valid until a device can change code or its mapping.
+            $sCode .= '$bCheckCode = false;' . "\n";
+        }
+        $sCode .= $this->emitCountedLoop($aInstructions, $iEntry, $aBranchTargets);
         foreach ($aInstructions as $iAddress => $aOp) {
             if ($bLocalsInCPU && (!$aOp['bus'] || isset($aBranchTargets[$iAddress]))) {
                 $sCode .= $sLoad;
@@ -151,6 +113,12 @@ trait TTranslation
             }
             $sExit = $bLocalsInCPU ? 'return;' : 'goto leave;';
             $sCode .= 'if ($iRetired >= $iLimit) { $this->iProgramCounter = ' . $iAddress . "; $sExit }\n";
+            if ($bValidateAfterBus) {
+                $sExtension = null === $aOp['extension'] ? '' : ', ' . $aOp['extension'];
+                $sCode .= 'if ($bCheckCode && !$oCache->matchesInstruction($oBus, ' .
+                    $iAddress . ', ' . $aOp['opcode'] . $sExtension . ')) { $this->iProgramCounter = ' .
+                    $iAddress . "; $sExit }\n";
+            }
             if ($aOp['bus']) {
                 // A device can inspect CPU state or raise a fault during either access.
                 if (!$bLocalsInCPU) {
@@ -162,9 +130,12 @@ trait TTranslation
                 $sCode .= '$iOpcode = ' . $aOp['opcode'] . ";\n" .
                     '$this->iProgramCounter = ' . ($iAddress + 2) . ";\n";
             }
-            $sCode .= $aOp['body'] . "\n" . '++$iRetired;' . "\n";
+            $sCode .= $this->translationBody($aOp) . "\n" . '++$iRetired;' . "\n";
             if ($aOp['bus']) {
                 $sCode .= 'if ($this->iProgramCounter !== ' . $aOp['next'] . $sBusExit . ") { return; }\n";
+                if ($bValidateAfterBus) {
+                    $sCode .= '$bCheckCode = true;' . "\n";
+                }
             }
             $iTarget = $aOp['target'];
             if (null !== $iTarget) {
@@ -181,22 +152,81 @@ trait TTranslation
         }
         $sCode .= "leave:\n" . $sSave . "return;\n";
         $cCode = $this->evaluateTemplateCode('return function (' .
-            'int &$iRetired, int $iLimit, int &$iOpcode, ' .
-            '\\' . IInstructionSource::class . ' $oSource, int $iVersion, int $iEpoch' .
+            'int &$iRetired, int $iLimit, int &$iOpcode, InstructionCache $oCache, int $iEpoch' .
             "): void {\n" . $sCode . '};');
 
         return [$cCode, $iPC - 1];
     }
 
-    private function decodeTranslationInstruction(IInstructionSource $oSource, int $iPC, int $iPageEnd): ?array
+    private function emitCountedLoop(array $aInstructions, int $iEntry, array &$aBranchTargets): string
     {
-        $iOpcode = $oSource->peekInstructionWord($iPC);
+        $aBody = [];
+        $aWritten = [];
+        $aBranch = null;
+        foreach ($aInstructions as $aOp) {
+            if (null !== $aOp['target']) {
+                $aBranch = $aOp;
+                break;
+            }
+            // Quick arithmetic on Dn replaces every flag and has no observable intermediate state.
+            if (null === $aOp['reg'] || !isset($aOp['params']['bAddressTarget'])) {
+                return '';
+            }
+            $aBody[] = $aOp;
+            $aWritten[$aOp['reg']] = true;
+        }
+        if (!$aBody || null === $aBranch || $aBranch['target'] !== $iEntry ||
+            ($aBranch['opcode'] & 0xFFF8) !== IFlow::OP_DBF || isset($aWritten[$aBranch['reg']])
+        ) {
+            return '';
+        }
+
+        $aLast = array_pop($aBody);
+        $iCost = count($aBody) + 2;
+        $bIndependent = count($aWritten) === count($aBody) + 1;
+        $aParams = ['bRepeatArithmetic' => $bIndependent, 'bUpdateCCR' => false];
+        $sPrefix = '';
+        foreach ($aBody as $aOp) {
+            $sPrefix .= $this->translationBody($aOp, $aParams) . "\n";
+        }
+        $sBody = '';
+        if (!$bIndependent) {
+            $sIteration = $sPrefix . $this->translationBody($aLast, $aParams);
+            $sBody = 'for ($iLeft = $iIterations - 1; $iLeft > 0; --$iLeft) {' . "\n$sIteration\n}\n";
+        }
+        $sBody .= $sPrefix . $this->translationBody($aLast, ['bRepeatArithmetic' => $bIndependent]);
+
+        $sCounter = '$iD' . $aBranch['reg'];
+        $iFallThrough = $aBranch['next'] & ISize::MASK_LONG;
+        $sContinue = '';
+        if (isset($aInstructions[$iFallThrough])) {
+            $aBranchTargets[$iFallThrough] = true;
+            $sContinue = "if (\$iTrips === \$iIterations && \$iRetired < \$iLimit) { goto pc_$iFallThrough; }\n";
+        }
+        return <<<PHP
+if (\$iLimit - \$iRetired >= $iCost) {
+    \$iTrips = ($sCounter & ISize::MASK_WORD) + 1;
+    \$iIterations = min(\$iTrips, intdiv(\$iLimit - \$iRetired, $iCost));
+    $sBody
+    $sCounter = ($sCounter & ISize::MASK_INV_WORD) | ((\$iTrips - \$iIterations - 1) & ISize::MASK_WORD);
+    \$iRetired += \$iIterations * $iCost;
+    $sContinue
+    \$this->iProgramCounter = \$iTrips === \$iIterations ? $iFallThrough : $iEntry;
+    goto leave;
+}
+
+PHP;
+    }
+
+    private function decodeTranslationInstruction(Closure $cReadWord, int $iPC, int $iEnd): ?array
+    {
+        $iOpcode = $cReadWord($iPC);
         if (null === $iOpcode || !isset($this->aExactHandler[$iOpcode])) {
             return null;
         }
 
         $iNext = $iPC + 2;
-        $iTarget = $iReg = null;
+        $iTarget = $iReg = $iExtension = null;
         $bBus = $bTerminal = false;
         $sTemplate = null;
         $aParams = [];
@@ -208,7 +238,7 @@ trait TTranslation
             $sTemplate = 'move/moveq';
             $iReg = ($iOpcode & IOpcode::MASK_REG_UPPER) >> IOpcode::REG_UP_SHIFT;
         } elseif (IFlow::OP_DBF === ($iOpcode & 0xFFF8)) {
-            $iExtension = $iNext < $iPageEnd ? $oSource->peekInstructionWord($iNext) : null;
+            $iExtension = $iNext < $iEnd ? $cReadWord($iNext) : null;
             if (null === $iExtension) {
                 return null;
             }
@@ -245,8 +275,10 @@ trait TTranslation
         }
         return [
             'opcode' => $iOpcode,
+            'extension' => $iExtension,
             'reg' => $iReg,
-            'body' => null === $sTemplate ? '' : $this->translationBody($iOpcode, $sTemplate, $aParams),
+            'template' => $sTemplate,
+            'params' => $aParams,
             'bus' => $bBus,
             'target' => $iTarget,
             'terminal' => $bTerminal,
@@ -254,12 +286,16 @@ trait TTranslation
         ];
     }
 
-    private function translationBody(int $iOpcode, string $sTemplate, array $aParams): string
+    private function translationBody(array $aOp, array $aOverrides = []): string
     {
+        if (null === $aOp['template']) {
+            return '';
+        }
         $sStart = 'return function(int $iOpcode): void {';
-        $sCode = trim($this->renderTemplateHandler(new Params($iOpcode, 'operation/' . $sTemplate, $aParams), false));
+        $oParams = new Params($aOp['opcode'], 'operation/' . $aOp['template'], $aOverrides + $aOp['params']);
+        $sCode = trim($this->renderTemplateHandler($oParams, false));
         if (0 !== strpos($sCode, $sStart) || '};' !== substr($sCode, -2)) {
-            throw new UnexpectedValueException('Invalid instruction template ' . $sTemplate);
+            throw new UnexpectedValueException('Invalid instruction template ' . $aOp['template']);
         }
         return substr($sCode, strlen($sStart), -2);
     }

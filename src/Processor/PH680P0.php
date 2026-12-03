@@ -15,8 +15,6 @@ declare(strict_types=1);
 namespace ABadCafe\G8PHPhousand\Processor;
 
 use ABadCafe\G8PHPhousand\Device\IBusAccessible;
-use ABadCafe\G8PHPhousand\Device\Memory\IInstructionSource;
-use ABadCafe\G8PHPhousand\Device\PagedMap;
 use LogicException;
 
 /**
@@ -28,12 +26,10 @@ class PH680P0 extends Base
 
     protected const DEFAULT_CACHE_CONTROL = IRegister::CACR_ENABLE;
 
-    private bool $bBusSupportsTranslation;
-
     protected function bindOutside(IBusAccessible $oOutside): void
     {
         parent::bindOutside($oOutside);
-        $this->bBusSupportsTranslation = $oOutside instanceof IInstructionSource || $oOutside instanceof PagedMap;
+        $this->oInstructionCache = null;
     }
 
     public function softReset(): self
@@ -69,7 +65,9 @@ class PH680P0 extends Base
             while ($iCount < $iBudget) {
                 try {
                     while ($iCount < $iBudget) {
-                        if ($this->bBusSupportsTranslation
+                        // A fetch fault has a PC but no instruction word.
+                        $iOpcode = -1;
+                        if (null !== $this->oInstructionCache
                             && ($this->iCacheControlRegister & IRegister::CACR_ENABLE)
                             && !($this->iStatusRegister & IRegister::SR_MASK_TRACE)
                             && !$this->jumpCacheEnabled()
@@ -78,9 +76,9 @@ class PH680P0 extends Base
                         ) {
                             continue;
                         }
-                        // A fetch fault has a PC but no instruction word.
-                        $iOpcode = -1;
-                        $iOpcode = $this->oOutside->readWord($this->iProgramCounter);
+                        if ($iOpcode < 0) {
+                            $iOpcode = $this->oOutside->readWord($this->iProgramCounter);
+                        }
                         $this->iProgramCounter += ISize::WORD;
                         if (false === $this->aExactHandler[$iOpcode]($iOpcode)) {
                             --$iBudget;

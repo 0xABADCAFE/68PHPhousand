@@ -25,7 +25,7 @@ use LogicException;
  *
  * Manages a read only set of data. Optimised for word access, data are assumed to be code.
  */
-class CodeROM implements Device\IMemory, IInstructionSource
+class CodeROM implements Device\IMemory
 {
     use Device\TAddressMapped;
 
@@ -73,16 +73,6 @@ class CodeROM implements Device\IMemory, IInstructionSource
     public function hardReset(): self
     {
         return $this;
-    }
-
-    public function peekInstructionWord(int $iAddress): ?int
-    {
-        return static::class === self::class ? ($this->aWords[$iAddress] ?? null) : null;
-    }
-
-    public function getInstructionVersion(int $iAddress): int
-    {
-        return 0;
     }
 
     /**
