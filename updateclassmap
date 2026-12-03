@@ -26,8 +26,8 @@ namespace %s;
 use \\RuntimeException;
 use function \\spl_autoload_register;
 
-if (PHP_VERSION_ID < 70400) {
-    throw new RuntimeException('Requires at least PHP 7.4');
+if (PHP_VERSION_ID < 80500) {
+    throw new RuntimeException('Requires at least PHP 8.5');
 }
 
 const CLASS_MAP = ";

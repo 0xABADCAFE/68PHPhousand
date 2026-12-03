@@ -16,8 +16,8 @@ namespace ABadCafe\G8PHPhousand;
 use \RuntimeException;
 use function \spl_autoload_register;
 
-if (PHP_VERSION_ID < 70400) {
-    throw new RuntimeException('Requires at least PHP 7.4');
+if (PHP_VERSION_ID < 80500) {
+    throw new RuntimeException('Requires at least PHP 8.5');
 }
 
 const CLASS_MAP = [
@@ -50,9 +50,11 @@ const CLASS_MAP = [
   'ABadCafe\\G8PHPhousand\\TestHarness\\Assembler\\Vasmm68k' => '/TestHarness/Assembler/Vasmm68k.php',
   'ABadCafe\\G8PHPhousand\\Processor\\IOpcode' => '/Processor/IOpcode.php',
   'ABadCafe\\G8PHPhousand\\Processor\\TCache' => '/Processor/TCache.php',
+  'ABadCafe\\G8PHPhousand\\Processor\\TTranslation' => '/Processor/TTranslation.php',
   'ABadCafe\\G8PHPhousand\\Processor\\IVector' => '/Processor/IVector.php',
   'ABadCafe\\G8PHPhousand\\Processor\\IOpcodeMSB' => '/Processor/IOpcodeMSB.php',
   'ABadCafe\\G8PHPhousand\\Processor\\IRegister' => '/Processor/IRegister.php',
+  'ABadCafe\\G8PHPhousand\\Processor\\InstructionCache' => '/Processor/InstructionCache.php',
   'ABadCafe\\G8PHPhousand\\Processor\\TAddressUnit' => '/Processor/TAddressUnit.php',
   'ABadCafe\\G8PHPhousand\\Processor\\Sign' => '/Processor/Sign.php',
   'ABadCafe\\G8PHPhousand\\Processor\\PH680P0' => '/Processor/PH680P0.php',

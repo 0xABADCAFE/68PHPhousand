@@ -24,6 +24,8 @@ use LogicException;
  */
 abstract class Base implements I68KProcessor, IOpcode, Opcode\IPrefix
 {
+    protected const DEFAULT_CACHE_CONTROL = 0;
+
     protected Device\IBusAccessible $oOutside;
 
     use TRegisterUnit;
@@ -43,9 +45,9 @@ abstract class Base implements I68KProcessor, IOpcode, Opcode\IPrefix
 
     public function __construct(Device\IBusAccessible $oOutside, bool $bCache = false)
     {
-        $this->oOutside  = $oOutside;
+        $this->iCacheControlRegister = static::DEFAULT_CACHE_CONTROL;
         $this->initRegIndexes();
-        $this->initEAModes();
+        $this->bindOutside($oOutside);
 
         // Caching affects how some handlers are generated.
         if ($bCache) {
@@ -98,6 +100,19 @@ abstract class Base implements I68KProcessor, IOpcode, Opcode\IPrefix
         return $this;
     }
 
+    public function replaceOutside(Device\IBusAccessible $oOutside)
+    {
+        $this->bindOutside($oOutside);
+        $this->clearInstructionCache();
+    }
+
+    protected function bindOutside(Device\IBusAccessible $oOutside): void
+    {
+        $this->oOutside = $oOutside;
+        $this->initEAModes();
+        $this->initMoveDstEAModes();
+    }
+
     protected function resetState(): void
     {
         /**
@@ -112,6 +127,9 @@ abstract class Base implements I68KProcessor, IOpcode, Opcode\IPrefix
         $this->iStatusRegister     = IRegister::SR_MASK_SUPER|IRegister::SR_MASK_INT_MASK;
         $this->iConditionRegister  = 0;
         $this->iVectorBaseRegister = 0;
+        $this->iCacheControlRegister = static::DEFAULT_CACHE_CONTROL;
+        $this->iCacheAddressRegister = 0;
+        $this->clearInstructionCache();
         $this->iSupervisorStackPtrRegister =
         $this->oAddressRegisters->iReg7    = $this->oOutside->readLong(
             IVector::VOFS_RESET_INITIAL_INTERRUPT_SP

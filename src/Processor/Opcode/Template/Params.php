@@ -24,7 +24,6 @@ use \stdClass;
  */
 class Params
 {
-    // If making PHP8 required, make these readonly
     public int      $iOpcode;
     public string   $sName;
     public string   $sPath;

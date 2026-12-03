@@ -28,6 +28,17 @@ trait TFlow
 
     private Processor\Halted $oHalt;
 
+    protected const BRANCH_TEMPLATES = [
+        IFlow::OP_BRA => 'bra', IFlow::OP_BSR => 'bsr',
+        IFlow::OP_BHI => 'bhi', IFlow::OP_BLS => 'bls',
+        IFlow::OP_BCC => 'bcc', IFlow::OP_BCS => 'bcs',
+        IFlow::OP_BNE => 'bne', IFlow::OP_BEQ => 'beq',
+        IFlow::OP_BVC => 'bvc', IFlow::OP_BVS => 'bvs',
+        IFlow::OP_BPL => 'bpl', IFlow::OP_BMI => 'bmi',
+        IFlow::OP_BGE => 'bge', IFlow::OP_BLT => 'blt',
+        IFlow::OP_BGT => 'bgt', IFlow::OP_BLE => 'ble',
+    ];
+
     protected function initFlowHandlers()
     {
         $this->oHalt = new Processor\Halted();
@@ -66,22 +77,9 @@ trait TFlow
             },
         ]);
 
-        $this->buildBranchHandlers(IFlow::OP_BSR, 'bsr');
-        $this->buildBranchHandlers(IFlow::OP_BRA, 'bra');
-        $this->buildBranchHandlers(IFlow::OP_BHI, 'bhi');
-        $this->buildBranchHandlers(IFlow::OP_BLS, 'bls');
-        $this->buildBranchHandlers(IFlow::OP_BCC, 'bcc');
-        $this->buildBranchHandlers(IFlow::OP_BCS, 'bcs');
-        $this->buildBranchHandlers(IFlow::OP_BNE, 'bne');
-        $this->buildBranchHandlers(IFlow::OP_BEQ, 'beq');
-        $this->buildBranchHandlers(IFlow::OP_BVC, 'bvc');
-        $this->buildBranchHandlers(IFlow::OP_BVS, 'bvs');
-        $this->buildBranchHandlers(IFlow::OP_BPL, 'bpl');
-        $this->buildBranchHandlers(IFlow::OP_BMI, 'bmi');
-        $this->buildBranchHandlers(IFlow::OP_BGE, 'bge');
-        $this->buildBranchHandlers(IFlow::OP_BLT, 'blt');
-        $this->buildBranchHandlers(IFlow::OP_BGT, 'bgt');
-        $this->buildBranchHandlers(IFlow::OP_BLE, 'ble');
+        foreach (self::BRANCH_TEMPLATES as $iPrefix => $sName) {
+            $this->buildBranchHandlers($iPrefix, $sName);
+        }
 
         $this->buildDBCCHandlers(IFlow::OP_DBT,  'dbt');
         $this->buildDBCCHandlers(IFlow::OP_DBF,  'dbf');

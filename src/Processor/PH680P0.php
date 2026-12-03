@@ -14,9 +14,7 @@ declare(strict_types=1);
 
 namespace ABadCafe\G8PHPhousand\Processor;
 
-use ABadCafe\G8PHPhousand\I68KProcessor;
-use ABadCafe\G8PHPhousand\Device;
-
+use ABadCafe\G8PHPhousand\Device\IBusAccessible;
 use LogicException;
 
 /**
@@ -24,6 +22,16 @@ use LogicException;
  */
 class PH680P0 extends Base
 {
+    use TTranslation;
+
+    protected const DEFAULT_CACHE_CONTROL = IRegister::CACR_ENABLE;
+
+    protected function bindOutside(IBusAccessible $oOutside): void
+    {
+        parent::bindOutside($oOutside);
+        $this->oInstructionCache = null;
+    }
+
     public function softReset(): self
     {
         parent::softReset();
@@ -45,43 +53,70 @@ class PH680P0 extends Base
 
     public function execute(): int
     {
+        return $this->executeFor(PHP_INT_MAX);
+    }
+
+    /** Attempt up to the given number of instructions and return the number retired. */
+    public function executeFor(int $iBudget): int
+    {
         $iCount = 0;
+        $iOpcode = 0;
         try {
-            while (true) {
+            while ($iCount < $iBudget) {
                 try {
-                    while(true) {
-                        $iOpcode = $this->oOutside->readWord($this->iProgramCounter);
-                        $this->iProgramCounter += Processor\ISize::WORD;
-                        $this->aExactHandler[$iOpcode]($iOpcode);
+                    while ($iCount < $iBudget) {
+                        // A fetch fault has a PC but no instruction word.
+                        $iOpcode = -1;
+                        if (null !== $this->oInstructionCache
+                            && ($this->iCacheControlRegister & IRegister::CACR_ENABLE)
+                            && !($this->iStatusRegister & IRegister::SR_MASK_TRACE)
+                            && !$this->jumpCacheEnabled()
+                            && !$this->immediateCacheEnabled()
+                            && $this->executeTranslation($iCount, $iBudget, $iOpcode)
+                        ) {
+                            continue;
+                        }
+                        if ($iOpcode < 0) {
+                            $iOpcode = $this->oOutside->readWord($this->iProgramCounter);
+                        }
+                        $this->iProgramCounter += ISize::WORD;
+                        if (false === $this->aExactHandler[$iOpcode]($iOpcode)) {
+                            --$iBudget;
+                            continue;
+                        }
                         ++$iCount;
-                    };
+                    }
+                    break;
                 }
                 catch (Fault\Access $oFault) {
                     $this->processAccessError(
                         $oFault,
-                        $this->iProgramCounter - Processor\ISize::WORD,
-                        $iOpcode
+                        $this->iProgramCounter - ($iOpcode < 0 ? 0 : ISize::WORD),
+                        max(0, $iOpcode)
                     );
                 }
                 catch (Fault\Address $oFault) {
                     $this->processAddressError(
                         $oFault,
-                        $this->iProgramCounter - Processor\ISize::WORD,
-                        $iOpcode
+                        $this->iProgramCounter - ($iOpcode < 0 ? 0 : ISize::WORD),
+                        max(0, $iOpcode)
                     );
                 }
                 catch (\DivisionByZeroError $oFault) {
                     $this->processZeroDivideError();
                 }
+                // A fault spends one attempt without retiring the instruction.
+                --$iBudget;
             }
         }
         catch (Halted $oHalt) {
+            ++$iCount;
             assert(
                 fprintf(
                     STDERR,
                     "CPU: Emulation halted by STOP #%d at 0x%08X\n",
                     $oHalt->iImmediate,
-                    $this->iProgramCounter - Processor\ISize::WORD
+                    $this->iProgramCounter - ISize::WORD
                 ) || true
             );
         }

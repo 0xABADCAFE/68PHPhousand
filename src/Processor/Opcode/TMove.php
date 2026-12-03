@@ -36,7 +36,6 @@ trait TMove
 
     protected function initMoveHandlers()
     {
-        $this->initMoveDstEAModes();
         $this->buildCLRHandlers();
         $this->buildMOVEHandlers();
         $this->buildMOVEAHandlers();
@@ -451,7 +450,7 @@ trait TMove
                             $iOpcode & IOpcode::MASK_EA_REG
                         ];
                     } else {
-                        $this->processPrivilegeViolation();
+                        return $this->processPrivilegeViolation();
                     }
                 }
             )
@@ -472,7 +471,7 @@ trait TMove
                             $this->iSupervisorStackPtrRegister = $this->iUserStackPtrRegister;
                         }
                     } else {
-                        $this->processPrivilegeViolation();
+                        return $this->processPrivilegeViolation();
                     }
                 }
             )
@@ -500,12 +499,12 @@ trait TMove
                         $this->oDataRegisters->aIndex[$iRegIndex] = $iControlRegister;
                     }
                 } else {
-                    $this->processPrivilegeViolation();
+                    return $this->processPrivilegeViolation();
                 }
             }]
         );
 
-        // MOVEC <ctrl>,<reg>(010+)
+        // MOVEC <reg>,<ctrl> (010+)
         $this->addExactHandlers([
             IMove::OP_MOVEC_R2C => function (int $iOpcode) {
                 if ($this->iStatusRegister & IRegister::SR_MASK_SUPER) {
@@ -514,20 +513,22 @@ trait TMove
                     );
                     $this->iProgramCounter += ISize::WORD;
 
-                    $iControlRegister = &$this->aControlRegIndexes[
-                        $iExtension & IMove::OP_MOVEC_CTRL_MASK
-                    ] ?? throw new \Exception();
-
+                    $iControlIndex = $iExtension & IMove::OP_MOVEC_CTRL_MASK;
+                    if (!isset($this->aControlRegIndexes[$iControlIndex])) {
+                        throw new \Exception();
+                    }
                     $iRegIndex = $iExtension >> IMove::OP_MOVEC_GPR_SHIFT;
                     $this->syncSupervisorState();
-                    if ($iRegIndex > 7) {
-                        $iRegIndex &= 7;
-                        $iControlRegister = $this->oAddressRegisters->aIndex[$iRegIndex];
+                    $iValue = $iRegIndex > 7 ?
+                        $this->oAddressRegisters->aIndex[$iRegIndex & 7] :
+                        $this->oDataRegisters->aIndex[$iRegIndex];
+                    if (IRegister::CR_CACR === $iControlIndex) {
+                        $this->writeCacheControl($iValue);
                     } else {
-                        $iControlRegister = $this->oDataRegisters->aIndex[$iRegIndex];
+                        $this->aControlRegIndexes[$iControlIndex] = $iValue;
                     }
                 } else {
-                    $this->processPrivilegeViolation();
+                    return $this->processPrivilegeViolation();
                 }
             }]
         );
@@ -680,29 +681,9 @@ trait TMove
 
     private function buildMOVEQHandlers()
     {
-        // LSB is immediate -128 to 127
-        $cZeroHandler = function(int $iOpcode) {
-            $this->oDataRegisters->aIndex[
-                ($iOpcode & IOpcode::MASK_REG_UPPER) >> IOpcode::REG_UP_SHIFT
-            ] = 0;
-            $this->iConditionRegister = (
-                $this->iConditionRegister & IRegister::CCR_EXTEND
-            ) | IRegister::CCR_ZERO;
-        };
-        $cPosHandler = function(int $iOpcode) {
-            $this->oDataRegisters->aIndex[
-                ($iOpcode & IOpcode::MASK_REG_UPPER) >> IOpcode::REG_UP_SHIFT
-            ] = $iOpcode & ISize::MASK_BYTE;
-            $this->iConditionRegister &= IRegister::CCR_EXTEND;
-        };
-        $cNegHandler = function(int $iOpcode) {
-            $this->oDataRegisters->aIndex[
-                ($iOpcode & IOpcode::MASK_REG_UPPER) >> IOpcode::REG_UP_SHIFT
-            ] = Sign::extByte($iOpcode & ISize::MASK_BYTE) & ISize::MASK_LONG;
-            $this->iConditionRegister = (
-                $this->iConditionRegister & IRegister::CCR_EXTEND
-            ) | IRegister::CCR_NEGATIVE;
-        };
+        $cZeroHandler = $this->compileTemplateHandler(new Template\Params(IMove::OP_MOVEQ, 'operation/move/moveq'));
+        $cPosHandler = $this->compileTemplateHandler(new Template\Params(IMove::OP_MOVEQ | 1, 'operation/move/moveq'));
+        $cNegHandler = $this->compileTemplateHandler(new Template\Params(IMove::OP_MOVEQ | 128, 'operation/move/moveq'));
 
         foreach (IRegister::DATA_REGS as $iDataReg) {
             $iPrefix = IMove::OP_MOVEQ | ($iDataReg << IOpcode::REG_UP_SHIFT);

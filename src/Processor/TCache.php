@@ -44,4 +44,29 @@ trait TCache
     {
         return null !== $this->aImmediateCache;
     }
+
+    protected function writeCacheControl(int $iValue): void
+    {
+        $this->iCacheControlRegister = $iValue & (IRegister::CACR_ENABLE | IRegister::CACR_FREEZE);
+        if ($iValue & IRegister::CACR_CLEAR_ALL) {
+            $this->clearInstructionCache();
+        } elseif ($iValue & IRegister::CACR_CLEAR_ENTRY) {
+            $this->clearInstructionCache($this->iCacheAddressRegister & 0xFC);
+        }
+    }
+
+    protected function clearInstructionCache(?int $iLine = null): void
+    {
+        if ($this->jumpCacheEnabled()) {
+            $this->aJumpCache = [];
+        }
+        if ($this->immediateCacheEnabled()) {
+            $this->aImmediateCache = [];
+        }
+        $this->invalidateTranslations($iLine);
+    }
+
+    protected function invalidateTranslations(?int $iLine): void
+    {
+    }
 }

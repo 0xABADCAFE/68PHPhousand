@@ -35,6 +35,8 @@ trait TRegisterUnit
     protected int $iUserStackPtrRegister       = 0;
     protected int $iSupervisorStackPtrRegister = 0;
     protected int $iVectorBaseRegister         = 0; // 68010+
+    protected int $iCacheControlRegister      = 0;
+    protected int $iCacheAddressRegister      = 0;
 
     protected array $aRegisterNames = [];
 
@@ -65,7 +67,11 @@ trait TRegisterUnit
             isset($this->aRegisterNames[$sRegName]),
             new ValueError('Illegal register name ' . $sRegName)
         );
-        $this->aRegisterNames[$sRegName] = $iValue & 0xFFFFFFFF;
+        if (IRegister::CACR_NAME === $sRegName) {
+            $this->writeCacheControl($iValue);
+        } else {
+            $this->aRegisterNames[$sRegName] = $iValue & 0xFFFFFFFF;
+        }
         return $this;
     }
 
@@ -79,6 +85,8 @@ trait TRegisterUnit
         $this->aRegisterNames[IRegister::USP_NAME] = &$this->iUserStackPtrRegister;
         $this->aRegisterNames[IRegister::SSP_NAME] = &$this->iSupervisorStackPtrRegister;
         $this->aRegisterNames[IRegister::VBR_NAME] = &$this->iVectorBaseRegister;
+        $this->aRegisterNames[IRegister::CACR_NAME] = &$this->iCacheControlRegister;
+        $this->aRegisterNames[IRegister::CAAR_NAME] = &$this->iCacheAddressRegister;
 
         foreach (IRegister::ADDR_NAMES as $iIndex => $sName) {
             $this->aRegisterNames[$sName] = &$this->oAddressRegisters->aIndex[$iIndex];
@@ -90,6 +98,8 @@ trait TRegisterUnit
         $this->aControlRegIndexes = [
             IRegister::CR_USP => &$this->iUserStackPtrRegister,
             IRegister::CR_VBR => &$this->iVectorBaseRegister,
+            IRegister::CR_CACR => &$this->iCacheControlRegister,
+            IRegister::CR_CAAR => &$this->iCacheAddressRegister,
         ];
     }
 

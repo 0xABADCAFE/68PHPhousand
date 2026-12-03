@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace ABadCafe\G8PHPhousand\Processor\Opcode\Template;
 
 use ABadCafe\G8PHPhousand\Processor\TCache;
+use Closure;
 
 trait TGenerator
 {
@@ -33,21 +34,33 @@ trait TGenerator
      */
     protected function compileTemplateHandler(Params $oParams): callable
     {
-        // Depending on whether the jump/immediate caches are enabled
-        // we might generate different code. Add the status of those now.
-        $oParams->oAdditional->bUseJumpCache      = $this->jumpCacheEnabled();
-        $oParams->oAdditional->bUseImmediateCache = $this->immediateCacheEnabled();
-
-        ob_start();
-        include($oParams->sPath);
-        $sCode = ob_get_clean();
+        $sCode = $this->renderTemplateHandler($oParams);
         $sHash = sha1($sCode);
 
         if ($oParams->bDumpCode) {
             printf("\n%s()\n$%4X : %s => %s\n", __METHOD__, $oParams->iOpcode, $sHash, $sCode);
         }
-        return $this->aCompilerCache[$sHash] ?? ($this->aCompilerCache[$sHash] = eval(
-            "namespace " . Params::EXECUTION_NAMESPACE . ";\n" . $sCode)
-        );
+        return $this->aCompilerCache[$sHash] ?? ($this->aCompilerCache[$sHash] = $this->evaluateTemplateCode($sCode));
+    }
+
+    protected function evaluateTemplateCode(string $sCode): Closure
+    {
+        return eval('namespace ' . Params::EXECUTION_NAMESPACE . ";\n" . $sCode);
+    }
+
+    protected function renderTemplateHandler(Params $oParams, bool $bUseCaches = true): string
+    {
+        // Depending on whether the jump/immediate caches are enabled
+        // we might generate different code. Add the status of those now.
+        $oParams->oAdditional->bUseJumpCache      = $bUseCaches && $this->jumpCacheEnabled();
+        $oParams->oAdditional->bUseImmediateCache = $bUseCaches && $this->immediateCacheEnabled();
+
+        ob_start();
+        try {
+            include $oParams->sPath;
+            return ob_get_contents();
+        } finally {
+            ob_end_clean();
+        }
     }
 }
